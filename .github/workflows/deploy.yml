@@ -1,0 +1,156 @@
+name: Deploy Syscall Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'How long to keep running (minutes)'
+        required: true
+        default: '15'
+        type: choice
+        options:
+          - '5'
+          - '10'
+          - '15'
+          - '30'
+
+permissions:
+  contents: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app
+          POSTGRES_DB: ai_os
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://app:app@localhost:5432/ai_os
+
+    steps:
+      - name: Reset Gist status
+        run: |
+          GIST_ID="${{ vars.TUNNEL_GIST_ID }}"
+          GIST_TOKEN="${{ secrets.GIST_TOKEN }}"
+          if [ -n "$GIST_TOKEN" ] && [ -n "$GIST_ID" ]; then
+            TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            GIST_JSON=$(jq -n \
+              --arg rid "${{ github.run_id }}" \
+              --arg repo "${{ github.repository }}" \
+              --arg ts "$TIMESTAMP" \
+              '{tunnel_url: null, run_id: $rid, repository: $repo, status: "pending", started_at: $ts}')
+            PAYLOAD=$(jq -n --arg content "$GIST_JSON" '{files: {"tunnel-status.json": {content: $content}}}')
+            curl -s -X PATCH "https://api.github.com/gists/$GIST_ID" \
+              -H "Authorization: Bearer $GIST_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -d "$PAYLOAD" > /dev/null && echo "Gist reset" || echo "Gist reset failed"
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Run database migration
+        run: node scripts/migrate.js
+
+      - name: Generate secrets master key
+        run: |
+          MASTER_KEY=$(openssl rand -base64 32)
+          echo "SECRETS_MASTER_KEY_BASE64=$MASTER_KEY" >> $GITHUB_ENV
+
+      - name: Install cloudflared
+        run: |
+          curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o cloudflared
+          chmod +x cloudflared
+
+      - name: Start application with tunnel
+        run: |
+          echo "Starting Syscall Kernel..."
+
+          PORT=3001 \
+          DATABASE_URL="${DATABASE_URL}" \
+          SECRETS_MASTER_KEY_BASE64="${SECRETS_MASTER_KEY_BASE64}" \
+          ARTIFACTS_DIR="./artifacts" \
+          npx tsx src/index.ts &
+          SERVER_PID=$!
+
+          echo "Waiting for server..."
+          sleep 8
+
+          # Health check
+          curl -s http://localhost:3001/health || echo "Health check pending..."
+
+          # Start tunnel
+          echo "Starting Cloudflare tunnel..."
+          ./cloudflared tunnel --url http://localhost:3001 2>&1 | tee tunnel.log &
+          TUNNEL_PID=$!
+
+          sleep 15
+          TUNNEL_URL=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' tunnel.log | head -1)
+
+          echo ""
+          echo "============================================"
+          echo "DEPLOYMENT COMPLETE"
+          echo "============================================"
+          echo "URL: $TUNNEL_URL"
+          echo "Running for ${{ github.event.inputs.duration }} minutes"
+          echo "============================================"
+
+          echo "$TUNNEL_URL" > app_url.txt
+
+          # Update Gist
+          GIST_ID="${{ vars.TUNNEL_GIST_ID }}"
+          GIST_TOKEN="${{ secrets.GIST_TOKEN }}"
+          if [ -n "$GIST_TOKEN" ] && [ -n "$GIST_ID" ]; then
+            TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            GIST_JSON=$(jq -n \
+              --arg url "$TUNNEL_URL" \
+              --arg rid "${{ github.run_id }}" \
+              --arg repo "${{ github.repository }}" \
+              --arg dur "${{ github.event.inputs.duration }}" \
+              --arg ts "$TIMESTAMP" \
+              '{tunnel_url: $url, run_id: $rid, repository: $repo, status: "running", duration_minutes: ($dur|tonumber), started_at: $ts}')
+            PAYLOAD=$(jq -n --arg content "$GIST_JSON" '{files: {"tunnel-status.json": {content: $content}}}')
+            curl -s -X PATCH "https://api.github.com/gists/$GIST_ID" \
+              -H "Authorization: Bearer $GIST_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -d "$PAYLOAD" > /dev/null && echo "Gist updated with tunnel URL" || echo "Gist update failed"
+          fi
+
+          DURATION_SECONDS=$(( ${{ github.event.inputs.duration }} * 60 ))
+          sleep $DURATION_SECONDS
+
+          kill $SERVER_PID 2>/dev/null || true
+          kill $TUNNEL_PID 2>/dev/null || true
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "## Syscall Kernel Deployment" >> $GITHUB_STEP_SUMMARY
+          if [ -f app_url.txt ]; then
+            TUNNEL_URL=$(cat app_url.txt)
+            echo "URL: ${TUNNEL_URL}" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "Running for ${{ github.event.inputs.duration }} minutes" >> $GITHUB_STEP_SUMMARY
+          fi
