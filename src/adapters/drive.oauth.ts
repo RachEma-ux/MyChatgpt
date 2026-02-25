@@ -5,9 +5,12 @@ const SCOPES = ["https://www.googleapis.com/auth/drive.file"];
 export function getGoogleOAuthClient() {
   const id = process.env.GOOGLE_OAUTH_CLIENT_ID!;
   const secret = process.env.GOOGLE_OAUTH_CLIENT_SECRET!;
-  const redirect = process.env.GOOGLE_OAUTH_REDIRECT_URI!;
-  if (!id || !secret || !redirect) throw new Error("Google OAuth env missing");
-  return new google.auth.OAuth2(id, secret, redirect);
+  const authRedirect = process.env.GOOGLE_OAUTH_REDIRECT_URI!;
+  if (!id || !secret || !authRedirect) throw new Error("Google OAuth env missing");
+  // Drive OAuth uses /oauth/google/callback (separate from auth login callback)
+  const base = new URL(authRedirect);
+  base.pathname = "/oauth/google/callback";
+  return new google.auth.OAuth2(id, secret, base.toString());
 }
 
 export function getGoogleAuthUrl(payload: any) {

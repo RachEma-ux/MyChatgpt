@@ -1,4 +1,4 @@
-import { pgTable, bigserial, text, timestamp, jsonb } from "drizzle-orm/pg-core";
+import { pgTable, bigserial, text, timestamp, jsonb, bigint } from "drizzle-orm/pg-core";
 
 export const auditLog = pgTable("audit_log", {
   id: bigserial("id", { mode: "number" }).primaryKey(),
@@ -34,4 +34,24 @@ export const secrets = pgTable("secrets", {
   ownerId: text("owner_id").notNull(),
   key: text("key").notNull(),
   cipherJson: jsonb("cipher_json").notNull()
+});
+
+export const users = pgTable("users", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  googleId: text("google_id").notNull().unique(),
+  email: text("email").notNull().unique(),
+  name: text("name").notNull(),
+  picture: text("picture"),
+  role: text("role").notNull().default("member"),
+  lastLoginAt: timestamp("last_login_at", { withTimezone: true })
+});
+
+export const sessions = pgTable("sessions", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  userId: bigint("user_id", { mode: "number" }).notNull(),
+  token: text("token").notNull().unique()
 });

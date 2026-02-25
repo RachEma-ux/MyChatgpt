@@ -85,12 +85,24 @@ jobs:
 
       - name: Start application with tunnel
         run: |
-          echo "Starting Syscall Kernel..."
+          # Start tunnel first to get the URL before server needs it
+          echo "Starting Cloudflare tunnel..."
+          ./cloudflared tunnel --url http://localhost:3001 2>&1 | tee tunnel.log &
+          TUNNEL_PID=$!
 
+          sleep 15
+          TUNNEL_URL=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' tunnel.log | head -1)
+          echo "Tunnel URL: $TUNNEL_URL"
+
+          # Now start server with the known tunnel URL for OAuth redirect
+          echo "Starting Syscall Kernel..."
           PORT=3001 \
           DATABASE_URL="${DATABASE_URL}" \
           SECRETS_MASTER_KEY_BASE64="${SECRETS_MASTER_KEY_BASE64}" \
           ARTIFACTS_DIR="./artifacts" \
+          GOOGLE_OAUTH_CLIENT_ID="${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}" \
+          GOOGLE_OAUTH_CLIENT_SECRET="${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}" \
+          GOOGLE_OAUTH_REDIRECT_URI="${TUNNEL_URL}/auth/google/callback" \
           npx tsx src/index.ts &
           SERVER_PID=$!
 
@@ -99,14 +111,6 @@ jobs:
 
           # Health check
           curl -s http://localhost:3001/health || echo "Health check pending..."
-
-          # Start tunnel
-          echo "Starting Cloudflare tunnel..."
-          ./cloudflared tunnel --url http://localhost:3001 2>&1 | tee tunnel.log &
-          TUNNEL_PID=$!
-
-          sleep 15
-          TUNNEL_URL=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' tunnel.log | head -1)
 
           echo ""
           echo "============================================"
