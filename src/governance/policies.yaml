@@ -1,0 +1,22 @@
+version: 1
+default: deny
+
+roles:
+  admin:
+    allow:
+      - "fs.*"
+      - "drive.*"
+  member:
+    allow:
+      - "fs.read"
+      - "drive.list"
+  viewer:
+    allow:
+      - "fs.read"
+      - "drive.list"
+
+constraints:
+  fs:
+    baseDir: "./artifacts"
+  drive:
+    allowedFolderId: "${DRIVE_ALLOWED_FOLDER_ID}"
